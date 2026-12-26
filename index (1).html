@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sewer VR</title>
+<style>
+  body { margin:0; overflow:hidden; background:#0c140f; color:#d8e6c8; font-family:system-ui,sans-serif; }
+  #info { position:fixed; top:16px; left:16px; max-width:320px; line-height:1.5; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="info"><h1>Sewer VR</h1><p>Press Enter VR. Hold the grip buttons and swing your arms to walk. You go where you look.</p></div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---- Settings you can tweak ----
+const REQUIRE_GRIP = true;  // false = swinging alone moves you
+const WALK_GAIN = 2.0;      // higher = faster for the same swing
+const MAX_SPEED = 3.0;      // metres per second
+const DEAD_ZONE = 0.25;     // ignores small hand movements
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0c140f);
+scene.fog = new THREE.Fog(0x0c140f, 4, 22);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 60);
+camera.position.set(0, 1.6, 0);
+const rig = new THREE.Group();   // moving the rig moves the player
+rig.add(camera);
+scene.add(rig);
+
+// ---- Textures and materials ----
+function brickTexture(base, mortar) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = mortar;
+  g.fillRect(0, 0, 256, 256);
+  for (let row = 0; row < 8; row++) {
+    for (let col = -1; col < 4; col++) {
+      g.fillStyle = base;
+      g.globalAlpha = 0.7 + Math.random() * 0.3;
+      g.fillRect(col * 64 + (row % 2) * 32 + 2, row * 32 + 2, 60, 28);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+const wallTex = brickTexture('#6b5a45', '#2a2a22');
+const floorTex = brickTexture('#4a4d46', '#20221e');
+
+function mat(tex, rx, ry) {
+  const t = tex.clone();
+  t.repeat.set(rx, ry);
+  return new THREE.MeshLambertMaterial({ map: t });
+}
+const flat = color => new THREE.MeshLambertMaterial({ color });
+
+function box(w, h, d, x, y, z, material) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  m.position.set(x, y, z);
+  scene.add(m);
+  return m;
+}
+
+// ---- The map: an L-shaped sewer ----
+function wall(x1, z1, x2, z2) {
+  const alongX = z1 === z2;
+  const len = Math.abs(alongX ? x2 - x1 : z2 - z1);
+  box(alongX ? len : 0.2, 3, alongX ? 0.2 : len,
+      (x1 + x2) / 2, 1.5, (z1 + z2) / 2, mat(wallTex, len / 2, 1.5));
+}
+wall(-2, 2, -2, -20);
+wall(2, 2, 2, -16);
+wall(-2, 2, 2, 2);
+wall(-2, -20, 16, -20);
+wall(2, -16, 16, -16);
+wall(16, -20, 16, -16);
+
+// floors and ceilings (two pieces that do not overlap)
+for (const [w, d, x, z] of [[4, 22, 0, -9], [14, 4, 9, -18]]) {
+  box(w, 0.2, d, x, -0.1, z, mat(floorTex, w / 2, d / 2));
+  box(w, 0.2, d, x, 3.1, z, mat(wallTex, w / 2, d / 2));
+}
+
+// sludge stream
+const water = new THREE.MeshLambertMaterial({
+  color: 0x4f7a2a, emissive: 0x16300a, transparent: true, opacity: 0.85 });
+box(1, 0.02, 19.5, 0, 0.01, -8.25, water);
+box(16, 0.02, 1, 7.5, 0.012, -18, water);
+
+// pipes
+const rust = flat(0x8a4b2a);
+function pipe(len, x, y, z, alongX) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, len, 10), rust);
+  m.position.set(x, y, z);
+  if (alongX) m.rotation.z = Math.PI / 2;
+  else m.rotation.x = Math.PI / 2;
+  scene.add(m);
+}
+pipe(21.6, -1.7, 2.4, -8.8, false);
+pipe(17.6, 1.7, 0.5, -6.8, false);
+pipe(17.4, 7.1, 2.4, -19.7, true);
+
+// exit grate at the far end
+box(0.05, 2.2, 2.2, 15.85, 1.3, -18, new THREE.MeshBasicMaterial({ color: 0xbfe8ff }));
+for (let i = -4; i <= 4; i++) box(0.08, 2.2, 0.07, 15.78, 1.3, -18 + i * 0.25, flat(0x222222));
+
+// lights
+scene.add(new THREE.HemisphereLight(0xb8d0a8, 0x302418, 0.9));
+for (const [x, z] of [[0, -2], [0, -11], [0, -18], [9, -18]]) {
+  const lamp = new THREE.PointLight(0xffb347, 8, 10);
+  lamp.position.set(x, 2.7, z);
+  scene.add(lamp);
+  box(0.3, 0.12, 0.3, x, 2.94, z, new THREE.MeshBasicMaterial({ color: 0xffd28a }));
+}
+
+// ---- Controllers ----
+const hands = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  grip.add(new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), flat(0xd8c3a5)));
+  rig.add(grip);
+  const hand = { grip, source: null, last: new THREE.Vector3(), ready: false };
+  grip.addEventListener('connected', e => { hand.source = e.data; hand.ready = false; });
+  grip.addEventListener('disconnected', () => { hand.source = null; });
+  return hand;
+});
+
+// ---- Arm-swing walking ----
+const walkable = [            // [minX, maxX, minZ, maxZ]
+  [-1.6, 1.6, -19.6, 1.6],
+  [-1.6, 15.5, -19.6, -16.4],
+];
+const inside = (x, z) =>
+  walkable.some(([a, b, c, d]) => x >= a && x <= b && z >= c && z <= d);
+
+const rel = new THREE.Vector3();
+const forward = new THREE.Vector3();
+let speed = 0;
+
+function walk(dt) {
+  let swing = 0;
+  for (const hand of hands) {
+    const held = hand.source?.gamepad?.buttons[1]?.pressed;
+    if (!hand.source || !hand.grip.visible) { hand.ready = false; continue; }
+    // measure relative to the head, so real steps don't count as swinging
+    rel.subVectors(hand.grip.position, camera.position);
+    if (hand.ready && (held || !REQUIRE_GRIP)) {
+      const s = rel.distanceTo(hand.last) / dt;
+      if (s < 6) swing += s;   // ignore tracking glitches
+    }
+    hand.last.copy(rel);
+    hand.ready = true;
+  }
+  swing /= 2;
+  const target = swing > DEAD_ZONE ? Math.min(swing * WALK_GAIN, MAX_SPEED) : 0;
+  speed += (target - speed) * Math.min(1, dt * 8);  // smooth start and stop
+
+  camera.getWorldDirection(forward);
+  forward.y = 0;
+  forward.normalize();
+
+  const hx = rig.position.x + camera.position.x;
+  const hz = rig.position.z + camera.position.z;
+  const dx = forward.x * speed * dt;
+  const dz = forward.z * speed * dt;
+  const stuck = !inside(hx, hz);  // e.g. you stepped through a wall in real life
+  // check each axis separately so you slide along walls
+  if (stuck || inside(hx + dx, hz)) rig.position.x += dx;
+  if (stuck || inside(rig.position.x + camera.position.x, hz + dz)) rig.position.z += dz;
+}
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (renderer.xr.isPresenting && dt > 0) walk(dt);
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
