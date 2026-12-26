@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sewer VR</title>
+<style>
+  body { margin:0; overflow:hidden; background:#0c140f; color:#d8e6c8; font-family:system-ui,sans-serif; }
+  #info { position:fixed; top:16px; left:16px; max-width:320px; line-height:1.5; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="info"><h1>Sewer VR</h1><p>Press Enter VR. Push off the floor and walls with your hands to move.</p></div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---- Settings you can tweak ----
+const ARM_LENGTH = 1.5;   // how far your hands reach compared to real life
+const JUMP_BOOST = 1.15;  // higher = bigger launches
+const MAX_SPEED = 6;      // metres per second
+const HAND_SIZE = 0.08;
+const HEAD_SIZE = 0.2;
+const colliders = [];     // everything solid
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0c140f);
+scene.fog = new THREE.Fog(0x0c140f, 4, 22);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 60);
+camera.position.set(0, 1.6, 0);
+const rig = new THREE.Group();   // moving the rig moves the player
+rig.add(camera);
+scene.add(rig);
+
+// ---- Textures and materials ----
+function brickTexture(base, mortar) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = mortar;
+  g.fillRect(0, 0, 256, 256);
+  for (let row = 0; row < 8; row++) {
+    for (let col = -1; col < 4; col++) {
+      g.fillStyle = base;
+      g.globalAlpha = 0.7 + Math.random() * 0.3;
+      g.fillRect(col * 64 + (row % 2) * 32 + 2, row * 32 + 2, 60, 28);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+const wallTex = brickTexture('#6b5a45', '#2a2a22');
+const floorTex = brickTexture('#4a4d46', '#20221e');
+
+function mat(tex, rx, ry) {
+  const t = tex.clone();
+  t.repeat.set(rx, ry);
+  return new THREE.MeshLambertMaterial({ map: t });
+}
+const flat = color => new THREE.MeshLambertMaterial({ color });
+
+function box(w, h, d, x, y, z, material) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  m.position.set(x, y, z);
+  scene.add(m);
+  if (h > 0.05) colliders.push(new THREE.Box3().setFromObject(m));
+  return m;
+}
+
+// ---- The map: an L-shaped sewer ----
+function wall(x1, z1, x2, z2) {
+  const alongX = z1 === z2;
+  const len = Math.abs(alongX ? x2 - x1 : z2 - z1);
+  box(alongX ? len : 0.2, 3, alongX ? 0.2 : len,
+      (x1 + x2) / 2, 1.5, (z1 + z2) / 2, mat(wallTex, len / 2, 1.5));
+}
+wall(-2, 2, -2, -20);
+wall(2, 2, 2, -16);
+wall(-2, 2, 2, 2);
+wall(-2, -20, 16, -20);
+wall(2, -16, 16, -16);
+wall(16, -20, 16, -16);
+
+// floors and ceilings (two pieces that do not overlap)
+for (const [w, d, x, z] of [[4, 22, 0, -9], [14, 4, 9, -18]]) {
+  box(w, 0.2, d, x, -0.1, z, mat(floorTex, w / 2, d / 2));
+  box(w, 0.2, d, x, 3.1, z, mat(wallTex, w / 2, d / 2));
+}
+
+// sludge stream
+const water = new THREE.MeshLambertMaterial({
+  color: 0x4f7a2a, emissive: 0x16300a, transparent: true, opacity: 0.85 });
+box(1, 0.02, 19.5, 0, 0.01, -8.25, water);
+box(16, 0.02, 1, 7.5, 0.012, -18, water);
+
+// pipes
+const rust = flat(0x8a4b2a);
+function pipe(len, x, y, z, alongX) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, len, 10), rust);
+  m.position.set(x, y, z);
+  if (alongX) m.rotation.z = Math.PI / 2;
+  else m.rotation.x = Math.PI / 2;
+  scene.add(m);
+  colliders.push(new THREE.Box3().setFromObject(m));
+}
+pipe(21.6, -1.7, 2.4, -8.8, false);
+pipe(17.6, 1.7, 0.5, -6.8, false);
+pipe(17.4, 7.1, 2.4, -19.7, true);
+
+// exit grate at the far end
+box(0.05, 2.2, 2.2, 15.85, 1.3, -18, new THREE.MeshBasicMaterial({ color: 0xbfe8ff }));
+for (let i = -4; i <= 4; i++) box(0.08, 2.2, 0.07, 15.78, 1.3, -18 + i * 0.25, flat(0x222222));
+
+// lights
+scene.add(new THREE.HemisphereLight(0xb8d0a8, 0x302418, 0.9));
+for (const [x, z] of [[0, -2], [0, -11], [0, -18], [9, -18]]) {
+  const lamp = new THREE.PointLight(0xffb347, 8, 10);
+  lamp.position.set(x, 2.7, z);
+  scene.add(lamp);
+  box(0.3, 0.12, 0.3, x, 2.94, z, new THREE.MeshBasicMaterial({ color: 0xffd28a }));
+}
+
+// ---- Controllers ----
+const hands = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  rig.add(grip);
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(HAND_SIZE, 16, 12), flat(0xd8a579));
+  ball.visible = false;
+  scene.add(ball);
+  const hand = { grip, ball, source: null, pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(), planted: false, ready: false };
+  grip.addEventListener('connected', e => { hand.source = e.data; hand.ready = false; });
+  grip.addEventListener('disconnected', () => { hand.source = null; });
+  return hand;
+});
+
+// ---- Collision ----
+const near = new THREE.Vector3();
+const n = new THREE.Vector3();
+// pushes a sphere out of anything solid; returns true if it touched
+function pushOut(p, radius, normal) {
+  let hit = false;
+  for (const b of colliders) {
+    b.clampPoint(p, near);
+    const d = p.distanceTo(near);
+    if (d >= radius) continue;
+    if (d > 0.00001) {
+      n.subVectors(p, near).divideScalar(d);
+      p.copy(near).addScaledVector(n, radius);
+    } else {  // centre is inside: leave by the closest side
+      let best = Infinity, axis, edge, sign;
+      for (const a of ['x', 'y', 'z']) {
+        if (p[a] - b.min[a] < best) { best = p[a] - b.min[a]; axis = a; edge = b.min[a]; sign = -1; }
+        if (b.max[a] - p[a] < best) { best = b.max[a] - p[a]; axis = a; edge = b.max[a]; sign = 1; }
+      }
+      p[axis] = edge + sign * radius;
+      n.set(0, 0, 0)[axis] = sign;
+    }
+    normal?.copy(n);
+    hit = true;
+  }
+  return hit;
+}
+
+// ---- Gorilla-style movement ----
+const head = new THREE.Vector3();
+const target = new THREE.Vector3();
+const step = new THREE.Vector3();
+const move = new THREE.Vector3();
+const fix = new THREE.Vector3();
+const velocity = new THREE.Vector3();
+const pushSpeed = new THREE.Vector3();
+let wasPlanted = false;
+
+// move the body in small steps so you can't fly through walls
+function moveBody(delta) {
+  const count = Math.max(1, Math.ceil(delta.length() / 0.08));
+  step.copy(delta).divideScalar(count);
+  for (let i = 0; i < count; i++) {
+    rig.position.add(step);
+    head.addVectors(rig.position, camera.position);
+    target.copy(head);
+    if (pushOut(head, HEAD_SIZE)) rig.position.add(head.sub(target));
+  }
+  if (rig.position.y <= 0) {  // your feet rest on the floor
+    rig.position.y = 0;
+    velocity.y = Math.max(0, velocity.y);
+    velocity.x *= 0.85;
+    velocity.z *= 0.85;
+  }
+}
+
+// where the hand wants to be, with longer arms
+function reach(hand, out) {
+  return out.subVectors(hand.grip.position, camera.position)
+    .multiplyScalar(ARM_LENGTH).add(camera.position).add(rig.position);
+}
+
+// move a hand toward its target, stopping at the first surface
+function slide(hand) {
+  reach(hand, target);
+  const start = hand.pos.clone();
+  const goal = target.clone();
+  const count = Math.min(60, Math.max(1, Math.ceil(start.distanceTo(goal) / 0.04)));
+  for (let i = 1; i <= count; i++) {
+    hand.pos.lerpVectors(start, goal, i / count);
+    if (pushOut(hand.pos, HAND_SIZE, hand.normal)) return true;
+  }
+  return false;
+}
+
+function walk(dt) {
+  fix.set(0, 0, 0);
+  let planted = 0;
+  for (const hand of hands) {
+    hand.ball.visible = !!hand.source && hand.grip.visible;
+    if (!hand.ball.visible) { hand.ready = hand.planted = false; continue; }
+    if (!hand.ready) {
+      hand.pos.addVectors(rig.position, camera.position);
+      hand.ready = true;
+    }
+    reach(hand, target);
+    // stay stuck while the hand is still pressing into the surface
+    step.subVectors(target, hand.pos);
+    const holding = hand.planted && step.dot(hand.normal) < 0.01 && step.length() < 1.2;
+    if (!holding) hand.planted = slide(hand);
+    if (hand.planted) {
+      fix.add(hand.pos).sub(reach(hand, target));
+      planted++;
+    }
+  }
+
+  if (planted) {
+    move.copy(fix).divideScalar(planted);
+    velocity.set(0, 0, 0);
+    step.copy(move).divideScalar(dt);
+    pushSpeed.lerp(step, 0.35);  // remember how hard you pushed
+  } else {
+    if (wasPlanted) velocity.copy(pushSpeed).multiplyScalar(JUMP_BOOST).clampLength(0, MAX_SPEED);
+    pushSpeed.set(0, 0, 0);
+    velocity.y -= 9.8 * dt;
+    move.copy(velocity).multiplyScalar(dt);
+  }
+  wasPlanted = planted > 0;
+  moveBody(move);
+
+  for (const hand of hands) {
+    if (!hand.ball.visible) continue;
+    if (!hand.planted) slide(hand);
+    hand.ball.position.copy(hand.pos);
+  }
+}
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (renderer.xr.isPresenting && dt > 0) walk(dt);
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
